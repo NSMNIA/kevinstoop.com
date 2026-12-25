@@ -1,0 +1,111 @@
+---
+title: Click to edit in Payload's Live Preview
+description: I built a Payload plugin that opens the right block and field in the admin when you click an element in Live Preview.
+pubDate: 2026-12-25
+draft: false
+---
+
+I sometimes got lost in the [Payload](https://payloadcms.com/) editor. I needed to change something fast, but finding it could take a while. Items could be collapsed, and the browser's page search did not find them correctly.
+
+So I built [`@nsmnia/payload-click-to-edit`](https://www.npmjs.com/package/@nsmnia/payload-click-to-edit) ([source on GitHub](https://github.com/NSMNIA/payload-click-to-edit)). Now I open [Live Preview](https://payloadcms.com/docs/live-preview/overview), click the thing I want to change, and the admin takes me to its field. The row opens, scrolls into view, and the input gets focus.
+
+![The heading "Welcome to our site" is outlined in Live Preview, and clicking it focuses the Heading field of the Hero block in the Payload admin](./payload-click-to-edit.png)
+
+## Adding the plugin
+
+The package has a part for the admin and a part for the site, and both come from one install.
+
+```bash
+pnpm add @nsmnia/payload-click-to-edit
+```
+
+In the admin, it is a Payload plugin.
+
+```ts
+// payload.config.ts
+import { clickToEditPlugin } from "@nsmnia/payload-click-to-edit";
+import { buildConfig } from "payload";
+
+export default buildConfig({
+  plugins: [clickToEditPlugin()],
+  // ...
+});
+```
+
+After regenerating the import map with `payload generate:importmap`, the admin listens for clicks from the preview. On the site, the `<ClickToEdit />` component draws the outline and reports those clicks. In Next.js, [draft mode](https://nextjs.org/docs/app/api-reference/functions/draft-mode) decides whether it renders.
+
+```tsx
+// app/(frontend)/layout.tsx
+import { ClickToEdit } from "@nsmnia/payload-click-to-edit/preview";
+import { draftMode } from "next/headers";
+import type { ReactNode } from "react";
+
+export default async function Layout({ children }: { children: ReactNode }) {
+  const { isEnabled } = await draftMode();
+
+  return (
+    <html>
+      <body>
+        {children}
+        {isEnabled && <ClickToEdit />}
+      </body>
+    </html>
+  );
+}
+```
+
+The preview can now report clicks, but it does not know which element belongs to which field.
+
+## Marking blocks and fields
+
+The `editable()` helper returns the attributes that connect an element to Payload's form path, such as `title` or `layout.0.heading`. Here, `isPreview` is the draft mode flag, passed down to the component that renders the blocks.
+
+```tsx
+// components/render-blocks.tsx
+import { editable } from "@nsmnia/payload-click-to-edit";
+import type { Page } from "@/payload-types";
+
+type Props = { layout: Page["layout"]; isPreview: boolean };
+
+export function RenderBlocks({ layout, isPreview }: Props) {
+  return layout.map((block, index) => (
+    <section key={block.id} {...(isPreview && editable(["layout", index], block.blockType))}>
+      {/* ... */}
+    </section>
+  ));
+}
+```
+
+Marking the block is enough to start. You can mark a heading or another element inside it with its own field path when you want an exact target, and the innermost mark wins. Outside preview mode, the spread adds nothing to the HTML.
+
+Adding these paths is the part that depends on your project. The package ships an `AI-INSTRUCTIONS.md` file for that, which you can point a coding agent at to set up the plugin and mark the elements.
+
+## Finding collapsed fields
+
+Looking up an input by its ID is not enough, because its row can be collapsed, and Payload only renders the fields of a row once they scroll into view. The plugin walks the path from the outside in, opens each row, and waits for the next one to appear.
+
+A click on an unmarked element inside a block only gives the block's path. For that case, the preview also sends the clicked text, and the admin compares it with the values of the inputs in that block.
+
+```ts
+// src/dom/match.ts in the package
+export const scoreMatch = (value: string, wanted: string): number => {
+  if (value.length < 2 || wanted.length < 2) {
+    return 0;
+  }
+  if (value === wanted) {
+    return 3;
+  }
+  if (value.includes(wanted)) {
+    return 2;
+  }
+  return wanted.includes(value) ? 1 : 0;
+};
+```
+
+The input with the highest score gets focus. When nothing matches, the plugin opens the collapsed items inside the block and searches again. If that also fails, it highlights the block's row.
+
+## Limits of the plugin
+
+- A field in another tab, such as an SEO tab, is not rendered until that tab is active, so the plugin cannot focus it.
+- When two inputs in a block hold the same text, the first one wins. Marking the element with its field path avoids that.
+- The admin side depends on Payload's row IDs, field IDs, and CSS classes. I checked those against Payload 3.94, and a later release could change them.
